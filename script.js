@@ -330,22 +330,50 @@ function handleFile(file) {
             const validMatrix = [];
             const validIndices = [];
             const invalidIndices = [];
+            // Per-row diagnostics for the invalid-rows panel.
+            // excelRow = original 1-indexed Excel row (header row counted when present).
+            const invalidInfo = [];
+            // Feature header labels for reporting missing-column names. When
+            // headers were present we skip the ID column (slice(1) was already
+            // applied upstream), so currentHeaders[j] already maps to data col j.
+            const featureHeaderNames = currentHeaders && Array.isArray(currentHeaders)
+                ? currentHeaders.slice()
+                : null;
             for (let i = 0; i < matrix.length; i++) {
                 const row = matrix[i];
+                // excelRow accounts for the header row (if detected) being row 1
+                // and the ID column still being present in the original file —
+                // so the number matches what the user sees in Excel's row gutter.
+                const excelRow = hasHeaders ? i + 2 : i + 1;
+                const rowId = currentRowLabels && currentRowLabels[i] != null
+                    ? currentRowLabels[i]
+                    : null;
+
                 // Row is invalid if width is not exactly expected (missing trailing/extra cells)
                 if (row.length !== expectedCols) {
                     invalidIndices.push(i);
+                    invalidInfo.push({
+                        excelRow,
+                        id: rowId,
+                        reason: 'wrong column count',
+                        detail: `got ${row.length} cells, expected ${expectedCols}`,
+                    });
                     continue;
                 }
 
                 const parsed = new Array(expectedCols);
                 let rowValid = true;
+                const blankCols = [];
                 // IMPORTANT: iterate by index so sparse Excel holes are treated as missing
                 for (let j = 0; j < expectedCols; j++) {
                     const raw = row[j];
                     if (raw === null || raw === undefined || (typeof raw === 'string' && raw.trim() === '')) {
                         rowValid = false;
-                        break;
+                        blankCols.push(j);
+                        // Keep scanning so we can report EVERY blank column, not
+                        // just the first — useful when diagnosing a trailing
+                        // empty column that's dragging many rows invalid.
+                        continue;
                     }
                     const num = Number(typeof raw === 'string' ? raw.trim() : raw);
                     if (!Number.isFinite(num) || num < 0 || num > 1) {
@@ -357,6 +385,22 @@ function handleFile(file) {
 
                 if (!rowValid) {
                     invalidIndices.push(i);
+                    // Describe the blank columns by header name when available,
+                    // otherwise by 1-indexed position within the feature block.
+                    const describedCols = blankCols.map((j) => {
+                        const name = featureHeaderNames && featureHeaderNames[j];
+                        return name ? `"${name}"` : `col ${j + 1}`;
+                    });
+                    const preview = describedCols.slice(0, 5).join(', ');
+                    const suffix = describedCols.length > 5
+                        ? ` (+${describedCols.length - 5} more)`
+                        : '';
+                    invalidInfo.push({
+                        excelRow,
+                        id: rowId,
+                        reason: 'blank cell(s)',
+                        detail: `${describedCols.length} blank: ${preview}${suffix}`,
+                    });
                     continue;
                 }
 
@@ -390,6 +434,12 @@ function handleFile(file) {
                 `File loaded: ${validMatrix.length} valid rows, ${invalidIndices.length} invalid rows (kept as NA in outputs). Matrix size: ${validMatrix.length} x ${validMatrix[0].length}`,
                 'success'
             );
+            renderInvalidRowsPanel(invalidInfo);
+            if (invalidInfo.length > 0) {
+                // Also log a clean table to the browser console so users can
+                // copy or sort the full list without scrolling the UI panel.
+                try { console.table(invalidInfo); } catch (_) { console.log(invalidInfo); }
+            }
             
         } catch (error) {
             showStatus('Error reading file: ' + error.message, 'error');
@@ -573,18 +623,41 @@ function exportFeatureCompositionImage(scale) {
     }
 }
 
-/** Global proportion per feature (full uploaded matrix): P(feature=1) across all rows. */
+/**
+ * Format a value that is conceptually a "count" but may actually be a
+ * fractional sum of continuous values. Integers (within a tiny epsilon)
+ * render as plain integers; fractional values render with up to 2 decimals
+ * and no trailing zeros. Used for display in the O/E table, legend pills,
+ * and node panel.
+ */
+function formatCountish(v) {
+    const n = Number(v);
+    if (!Number.isFinite(n)) return String(v);
+    if (Math.abs(n - Math.round(n)) < 1e-9) return String(Math.round(n));
+    return n.toFixed(2).replace(/\.?0+$/, '');
+}
+
+/**
+ * Global mean per feature across the full uploaded matrix.
+ *
+ * Returns, for each feature j, the mean of its values across all rows. For
+ * purely binary 0/1 data this equals P(feature == 1) exactly — matching the
+ * previous behavior — but it also handles continuous [0, 1] features (e.g. a
+ * proportion-valued column like "nmpi") correctly rather than silently
+ * counting only cells that happen to equal 1.
+ */
 function computeGlobalFeatureProportions(nFeatures) {
     const nRows = currentData.length;
-    const globalCounts = new Array(nFeatures).fill(0);
+    const globalSums = new Array(nFeatures).fill(0);
     for (let i = 0; i < nRows; i++) {
         const row = currentData[i];
         if (!row) continue;
         for (let j = 0; j < nFeatures; j++) {
-            if (row[j] === 1) globalCounts[j]++;
+            const v = Number(row[j]);
+            if (Number.isFinite(v)) globalSums[j] += v;
         }
     }
-    return globalCounts.map((c) => (nRows > 0 ? c / nRows : 0));
+    return globalSums.map((s) => (nRows > 0 ? s / nRows : 0));
 }
 
 /** Representative feature filter: count in cluster must be >= max(5, ceil(5% of cluster size)). */
@@ -746,7 +819,7 @@ function renderClusterFeatureOETable(data, clusterIds, nFeatures, featureLabels,
             const tdF = document.createElement('td');
             tdF.textContent = entry.feature;
             const tdCnt = document.createElement('td');
-            tdCnt.textContent = String(entry.count);
+            tdCnt.textContent = formatCountish(entry.count);
             const tdObs = document.createElement('td');
             tdObs.textContent = (entry.observed * 100).toFixed(2) + '%';
             const tdG = document.createElement('td');
@@ -773,7 +846,9 @@ function renderClusterFeatureOETable(data, clusterIds, nFeatures, featureLabels,
 }
 
 /**
- * One line chart: x = features (columns), y = % of cluster members with that feature.
+ * One line chart: x = features (columns), y = mean feature value per cluster × 100.
+ * Equivalent to "% of cluster members with feature == 1" for binary 0/1 data,
+ * and to "mean value × 100" for continuous [0, 1] data.
  * Each cluster is a line in that cluster's graph color.
  */
 function renderClusterPerClusterFeatureCharts(data) {
@@ -875,7 +950,10 @@ function renderClusterPerClusterFeatureCharts(data) {
                 },
                 title: {
                     display: true,
-                    text: '% of cluster members per feature (all clusters)',
+                    // Mean × 100 is equivalent to "% of members with feature == 1"
+                    // for binary data and to "mean value × 100" for continuous
+                    // [0, 1] data — so the same chart works for both.
+                    text: 'Mean feature value per cluster (× 100)',
                     font: { size: 14 }
                 },
                 tooltip: {
@@ -891,7 +969,8 @@ function renderClusterPerClusterFeatureCharts(data) {
                             const oe = expP > 0 ? obsP / expP : null;
                             const oeStr = oe == null ? 'O/E: N/A' : `O/E: ${oe.toFixed(3)}`;
                             const gStr = `global: ${(expP * 100).toFixed(1)}%`;
-                            return ` ${ctx.dataset.label}: ${pct.toFixed(1)}% (${cnt}/${meta.memberCount}) · ${gStr} · ${oeStr}`;
+                            // cnt is a sum of feature values — may be fractional for continuous features.
+                            return ` ${ctx.dataset.label}: ${pct.toFixed(1)}% (sum ${formatCountish(cnt)}/${meta.memberCount}) · ${gStr} · ${oeStr}`;
                         }
                     }
                 }
@@ -909,7 +988,7 @@ function renderClusterPerClusterFeatureCharts(data) {
                 y: {
                     beginAtZero: true,
                     max: 100,
-                    title: { display: true, text: '% of cluster members' },
+                    title: { display: true, text: 'Cluster mean × 100 (% for binary data)' },
                     ticks: {
                         callback: function (v) {
                             return v + '%';
@@ -972,7 +1051,14 @@ function getDisplayId(nodeId) {
     return String(nodeId);
 }
 
-// Per-cluster property (column) counts for legend/export. Uses exact column headers from file.
+// Per-cluster property (column) sums for legend/export.
+//
+// Despite the historical name "counts", each entry is the SUM of feature
+// values across the cluster's members. For purely binary 0/1 data this is
+// identical to the count of members with feature == 1 (old behavior), but it
+// also correctly accumulates continuous [0, 1] feature values. Downstream we
+// divide by cluster size to get the mean per member (equivalent to the old
+// "proportion of members with feature == 1" when the data is binary).
 function getClusterPropertyCounts(data) {
     if (!data || !Array.isArray(data.nodes) || !currentData || !currentHeaders) return new Map();
     const clusterCounts = new Map();
@@ -984,7 +1070,8 @@ function getClusterPropertyCounts(data) {
         const row = currentData[idx];
         const counts = clusterCounts.get(c);
         for (let j = 0; j < row.length && j < counts.length; j++) {
-            if (row[j] === 1) counts[j]++;
+            const v = Number(row[j]);
+            if (Number.isFinite(v)) counts[j] += v;
         }
     });
     return clusterCounts;
@@ -1064,9 +1151,14 @@ function showNodePanel(node) {
         const rowIndex = typeof index === 'number' ? index : parseInt(index, 10);
         if (!Number.isNaN(rowIndex) && currentData[rowIndex]) {
             const row = currentData[rowIndex];
+            // Any non-zero value counts as "active" so continuous [0, 1]
+            // features aren't silently hidden. Binary 1s render as just the
+            // feature name; fractional values append the numeric value.
             const active = [];
             for (let i = 0; i < row.length && i < currentHeaders.length; i++) {
-                if (row[i] === 1) active.push(currentHeaders[i]);
+                const v = Number(row[i]);
+                if (!Number.isFinite(v) || v === 0) continue;
+                active.push(v === 1 ? currentHeaders[i] : `${currentHeaders[i]} (${formatCountish(v)})`);
             }
             nodeFeaturesHtml = active.length > 0
                 ? `<div><strong>Features (${active.length}):</strong> ${active.slice(0, 30).join(', ')}${active.length > 30 ? '…' : ''}</div>`
@@ -1090,13 +1182,16 @@ function showNodePanel(node) {
     const clusterSize = clusterNodes.length;
     let clusterPropsHtml = '';
     if (currentHeaders && Array.isArray(currentData)) {
+        // Accumulate SUMS of feature values (identical to count-of-1s for
+        // binary data, but also handles continuous [0, 1] features correctly).
         const counts = new Array(currentHeaders.length).fill(0);
         clusterNodes.forEach(n => {
             const idx = typeof n.data('id') === 'number' ? n.data('id') : parseInt(n.data('id'), 10);
             if (!Number.isNaN(idx) && currentData[idx]) {
                 const row = currentData[idx];
                 for (let i = 0; i < row.length && i < counts.length; i++) {
-                    if (row[i] === 1) counts[i]++;
+                    const v = Number(row[i]);
+                    if (Number.isFinite(v)) counts[i] += v;
                 }
             }
         });
@@ -1106,7 +1201,7 @@ function showNodePanel(node) {
             .filter(r => r.c > 0)
             .sort((a, b) => b.proportion - a.proportion || b.c - a.c)
             .slice(0, 25);
-        const pills = ranked.map(r => `<span class="cluster-prop-pill">${r.name} (${r.c})</span>`);
+        const pills = ranked.map(r => `<span class="cluster-prop-pill">${r.name} (${formatCountish(r.c)})</span>`);
         clusterPropsHtml = pills.length > 0
             ? `<div class="cluster-props-label">Columns in this cluster:</div><div class="cluster-props-list">${pills.join('')}</div>`
             : `<div class="cluster-props-label">Columns in this cluster:</div><div class="cluster-props-list"><span class="cluster-prop-pill">None</span></div>`;
@@ -1136,6 +1231,93 @@ function showStatus(message, type) {
             status.style.display = 'none';
         }, 3000);
     }
+}
+
+/**
+ * Render a collapsible panel listing every invalid row with its Excel row
+ * number, ID (if available), reason, and specific columns at fault. Created
+ * dynamically so no HTML changes are required.
+ */
+function renderInvalidRowsPanel(invalidInfo) {
+    const existing = document.getElementById('invalidRowsPanel');
+    if (!Array.isArray(invalidInfo) || invalidInfo.length === 0) {
+        if (existing) existing.remove();
+        return;
+    }
+    const status = document.getElementById('status');
+    const parent = status && status.parentNode ? status.parentNode : document.body;
+
+    let panel = existing;
+    if (!panel) {
+        panel = document.createElement('details');
+        panel.id = 'invalidRowsPanel';
+        panel.style.margin = '8px 0';
+        panel.style.padding = '8px 12px';
+        panel.style.border = '1px solid #f0c674';
+        panel.style.borderRadius = '6px';
+        panel.style.background = '#fff8e1';
+        panel.style.fontSize = '13px';
+        if (status && status.nextSibling) {
+            parent.insertBefore(panel, status.nextSibling);
+        } else {
+            parent.appendChild(panel);
+        }
+    }
+    panel.innerHTML = '';
+
+    const summary = document.createElement('summary');
+    summary.style.cursor = 'pointer';
+    summary.style.fontWeight = '600';
+    summary.textContent = `${invalidInfo.length} invalid row${invalidInfo.length === 1 ? '' : 's'} excluded from clustering (click to expand)`;
+    panel.appendChild(summary);
+
+    const wrap = document.createElement('div');
+    wrap.style.maxHeight = '260px';
+    wrap.style.overflow = 'auto';
+    wrap.style.marginTop = '8px';
+
+    const table = document.createElement('table');
+    table.style.width = '100%';
+    table.style.borderCollapse = 'collapse';
+    table.style.fontSize = '12px';
+
+    const thead = document.createElement('thead');
+    const trh = document.createElement('tr');
+    ['Excel row', 'ID', 'Reason', 'Detail'].forEach((h) => {
+        const th = document.createElement('th');
+        th.textContent = h;
+        th.style.textAlign = 'left';
+        th.style.borderBottom = '1px solid #e0c080';
+        th.style.padding = '4px 6px';
+        th.style.position = 'sticky';
+        th.style.top = '0';
+        th.style.background = '#fff8e1';
+        trh.appendChild(th);
+    });
+    thead.appendChild(trh);
+    table.appendChild(thead);
+
+    const tbody = document.createElement('tbody');
+    invalidInfo.forEach((info) => {
+        const tr = document.createElement('tr');
+        [
+            String(info.excelRow),
+            info.id != null ? String(info.id) : '—',
+            info.reason,
+            info.detail,
+        ].forEach((val) => {
+            const td = document.createElement('td');
+            td.textContent = val;
+            td.style.padding = '3px 6px';
+            td.style.borderBottom = '1px solid #f0e0b0';
+            td.style.verticalAlign = 'top';
+            tr.appendChild(td);
+        });
+        tbody.appendChild(tr);
+    });
+    table.appendChild(tbody);
+    wrap.appendChild(table);
+    panel.appendChild(wrap);
 }
 
 function fitGraphToView() {
