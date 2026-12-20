@@ -60,39 +60,57 @@ def build_knn_graph(cosine_sim, k):
     return adj
 
 
-def _to_binary_matrix(matrix):
-    """Coerce client-supplied matrix to a 2D int8 array (1 where value == 1, else 0)."""
+def _to_numeric_matrix(matrix):
+    """Coerce client-supplied matrix to a 2D float array in [0, 1].
+
+    Preserves continuous [0, 1] feature values (e.g. proportion-valued
+    columns like 'nmpi') rather than silently binarizing them to 0/1. For
+    purely binary data the result is identical to the old binary matrix,
+    so downstream sum-based counts match the previous count-of-1s behavior
+    exactly.
+    """
     try:
         arr = np.asarray(matrix)
     except Exception:
         return None
     if arr.ndim != 2 or arr.size == 0:
         return None
-    # Accept numeric or string "1"/"0".
+    # Accept numeric or string numeric cells.
     if arr.dtype.kind in ('i', 'u', 'b', 'f'):
-        bin_arr = (arr == 1).astype(np.int8)
+        num = arr.astype(np.float64, copy=False)
     else:
-        bin_arr = np.zeros(arr.shape, dtype=np.int8)
-        # Vectorized string check: true when cell is numeric 1 or string '1'
-        bin_arr[(arr == 1) | (arr == '1')] = 1
-    return bin_arr
+        # Fall back to element-wise parsing for object/string arrays.
+        num = np.zeros(arr.shape, dtype=np.float64)
+        it = np.nditer(arr, flags=['multi_index', 'refs_ok'])
+        while not it.finished:
+            raw = arr[it.multi_index]
+            try:
+                num[it.multi_index] = float(raw)
+            except (TypeError, ValueError):
+                num[it.multi_index] = 0.0
+            it.iternext()
+    # Zero out NaNs and clip to the valid range so sums stay well-behaved.
+    num = np.where(np.isfinite(num), num, 0.0)
+    np.clip(num, 0.0, 1.0, out=num)
+    return num
 
 
 def _compute_cluster_stats(matrix, nodes, headers):
     """Single pass over the matrix to derive everything cluster+feature based.
 
     Returns dict with:
-      - M: (n_rows, n_features) int8 ndarray
+      - M: (n_rows, n_features) float64 ndarray, values in [0, 1]
       - n_features: int
       - headers_list: headers truncated to n_features
-      - global_counts: (n_features,) ndarray
+      - global_counts: (n_features,) ndarray of SUMS (float; equals the
+        count of 1s for purely binary data)
       - cluster_ids: sorted list[int]
       - members: dict[cid] -> int
-      - counts: dict[cid] -> ndarray (n_features,)
+      - counts: dict[cid] -> ndarray (n_features,) of SUMS (float)
     """
     if matrix is None or headers is None or nodes is None:
         return None
-    M = _to_binary_matrix(matrix)
+    M = _to_numeric_matrix(matrix)
     if M is None:
         return None
     n_rows = M.shape[0]
@@ -152,19 +170,28 @@ def _feature_oe_rows_from_stats(stats):
         n_members = members.get(cid, 0)
         feat_counts = counts.get(cid)
         if feat_counts is None:
-            feat_counts = np.zeros(n_features, dtype=np.int64)
+            feat_counts = np.zeros(n_features, dtype=np.float64)
         thr = oe_representative_count_threshold(n_members)
         for j in range(n_features):
-            count = int(feat_counts[j])
+            # "count" is now a SUM of feature values across cluster members.
+            # For binary 0/1 data this equals the count of 1s (integer); for
+            # continuous [0, 1] data it is a float (e.g. sum of nmpi values).
+            count = float(feat_counts[j])
             obs = (count / n_members) if n_members > 0 else 0.0
             exp = float(global_prop[j])
             oe = (obs / exp) if exp > 0 else None
+            # If the sum is integer-valued (binary data), emit it as an int
+            # so the Excel column stays visually identical to before.
+            if abs(count - round(count)) < 1e-9:
+                count_out = int(round(count))
+            else:
+                count_out = round(count, 4)
             row = {
                 'Cluster': cid,
                 'Members': n_members,
                 'Representative min count': thr,
                 'Feature': headers_list[j],
-                'Count in cluster': count,
+                'Count in cluster': count_out,
                 'Observed proportion': obs,
                 'Expected proportion (global)': exp,
                 'O/E ratio': oe,
