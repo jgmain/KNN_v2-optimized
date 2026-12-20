@@ -1,0 +1,421 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>KNN + Louvain Clustering Visualization</title>
+    <script src="https://unpkg.com/cytoscape@3.26.0/dist/cytoscape.min.js"></script>
+    <script src="https://unpkg.com/xlsx@0.18.5/dist/xlsx.full.min.js"></script>
+    <script src="https://unpkg.com/axios@1.5.0/dist/axios.min.js"></script>
+    <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.0/dist/chart.umd.min.js"></script>
+    <style>
+        body {
+            font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif;
+            margin: 0;
+            padding: 20px;
+            background-color: #f5f5f5;
+        }
+        
+        .container {
+            max-width: 1200px;
+            margin: 0 auto;
+            background: white;
+            border-radius: 10px;
+            box-shadow: 0 4px 6px rgba(0, 0, 0, 0.1);
+            overflow: hidden;
+        }
+        
+        .header {
+            background: linear-gradient(135deg, #667eea 0%, #764ba2 100%);
+            color: white;
+            padding: 20px;
+            text-align: center;
+        }
+        
+        .header h1 {
+            margin: 0;
+            font-size: 2.5em;
+            font-weight: 300;
+        }
+        
+        .header p {
+            margin: 10px 0 0 0;
+            opacity: 0.9;
+        }
+        
+        .controls {
+            padding: 12px 16px;
+            border-bottom: 1px solid #eee;
+        }
+        
+        .control-group {
+            margin-bottom: 12px;
+        }
+        
+        .control-group label {
+            display: block;
+            margin-bottom: 8px;
+            font-weight: 600;
+            color: #333;
+        }
+        
+        .file-upload {
+            border: 2px dashed #ddd;
+            border-radius: 8px;
+            padding: 20px;
+            text-align: center;
+            transition: border-color 0.3s;
+            cursor: pointer;
+        }
+        
+        .file-upload:hover {
+            border-color: #667eea;
+        }
+        
+        .file-upload.dragover {
+            border-color: #667eea;
+            background-color: #f8f9ff;
+        }
+        
+        .file-input {
+            display: none;
+        }
+        
+        .k-slider-container {
+            display: flex;
+            align-items: center;
+            gap: 15px;
+        }
+
+        /* Hide native number input spinners (we use custom +/- buttons) */
+        input[type="number"]::-webkit-outer-spin-button,
+        input[type="number"]::-webkit-inner-spin-button {
+            -webkit-appearance: none;
+            margin: 0;
+        }
+        input[type="number"] {
+            -moz-appearance: textfield;
+            appearance: textfield;
+        }
+        
+        .btn {
+            background: linear-gradient(135deg, #667eea 0%, #764ba2 100%);
+            color: white;
+            border: none;
+            padding: 12px 24px;
+            border-radius: 6px;
+            cursor: pointer;
+            font-size: 16px;
+            font-weight: 600;
+            transition: transform 0.2s;
+        }
+        
+        .btn:hover {
+            transform: translateY(-2px);
+        }
+        
+        .btn:disabled {
+            background: #ccc;
+            cursor: not-allowed;
+            transform: none;
+        }
+        
+        .visualization {
+            padding: 12px 16px 16px;
+        }
+        
+        .graph-container {
+            width: 100%;
+            height: 80vh;
+            border: 1px solid #ddd;
+            border-radius: 8px;
+            background: #fafafa;
+        }
+        
+        .info-panel {
+            display: flex;
+            justify-content: space-between;
+            align-items: center;
+            margin-bottom: 10px;
+            padding: 10px 12px;
+            background: #f8f9ff;
+            border-radius: 8px;
+        }
+        
+        .modularity-score {
+            font-size: 18px;
+            font-weight: bold;
+            color: #667eea;
+        }
+        
+        .controls-panel {
+            display: flex;
+            gap: 10px;
+            flex-wrap: wrap;
+            justify-content: flex-end;
+        }
+        
+        .toggle-btn {
+            background: #6c757d;
+            color: white;
+            border: none;
+            padding: 8px 16px;
+            border-radius: 4px;
+            cursor: pointer;
+            font-size: 14px;
+        }
+        
+        .toggle-btn.active {
+            background: #28a745;
+        }
+
+        .export-btn {
+            background: #667eea;
+        }
+        .export-btn:disabled {
+            opacity: 0.6;
+            cursor: not-allowed;
+        }
+        .export-btn:not(:disabled):hover {
+            background: #5568d3;
+        }
+        
+        .status {
+            margin-top: 15px;
+            padding: 10px;
+            border-radius: 4px;
+            display: none;
+        }
+        
+        .status.success {
+            background: #d4edda;
+            color: #155724;
+            border: 1px solid #c3e6cb;
+        }
+        
+        .status.error {
+            background: #f8d7da;
+            color: #721c24;
+            border: 1px solid #f5c6cb;
+        }
+        
+        .status.loading {
+            background: #d1ecf1;
+            color: #0c5460;
+            border: 1px solid #bee5eb;
+        }
+        
+        .node-info { display: none; }
+
+        .file-name {
+            margin-top: 8px;
+            font-size: 14px;
+            color: #333;
+        }
+
+        .legend-panel {
+            margin-top: 10px;
+            background: #fff;
+            border: 1px solid #eee;
+            border-radius: 8px;
+            padding: 10px 12px;
+        }
+        .legend-title { font-weight: 700; margin-bottom: 8px; color: #333; }
+        .legend-summary { font-size: 13px; color: #555; margin-bottom: 10px; line-height: 1.4; }
+        .legend-list { column-width: 260px; column-gap: 12px; }
+        .legend-item { display: inline-flex; width: 100%; align-items: flex-start; gap: 8px; font-size: 13px; color: #444; margin-bottom: 8px; break-inside: avoid; }
+        .legend-swatch { width: 14px; height: 14px; border-radius: 3px; border: 1px solid rgba(0,0,0,0.1); margin-top: 4px; }
+        .cluster-line { display: flex; align-items: center; gap: 6px; margin-bottom: 4px; }
+        .cluster-badge { border-radius: 999px; padding: 2px 8px; font-size: 12px; font-weight: 600; color: #fff; }
+        .cluster-members { font-size: 12px; color: #555; }
+        .cluster-props-label { font-size: 12px; font-weight: 600; color: #333; margin-bottom: 2px; }
+        .cluster-props-list { display: flex; flex-wrap: wrap; gap: 4px; }
+        .cluster-prop-pill { border-radius: 999px; padding: 2px 6px; background: #f1f3ff; font-size: 11px; color: #333; }
+
+        .details-panel { margin-top: 10px; background: #fff; border: 1px solid #eee; border-radius: 8px; padding: 10px 12px; }
+        .details-title { font-weight: 700; margin-bottom: 8px; color: #333; }
+        .details-content { font-size: 14px; color: #444; line-height: 1.5; }
+
+        .sheet-section { margin-top: 24px; padding: 16px; background: #f8f9ff; border: 1px solid #e0e4f0; border-radius: 8px; display: none; }
+        .sheet-section.visible { display: block; }
+        .sheet-section h3 { margin: 0 0 12px 0; color: #333; font-size: 1.2em; }
+        .sheet-upload { border: 2px dashed #ccc; border-radius: 8px; padding: 16px; text-align: center; margin-bottom: 12px; cursor: pointer; background: #fff; }
+        .sheet-upload:hover { border-color: #667eea; background: #fafbff; }
+        .sheet-upload input { display: none; }
+        .sheet-table-wrap { overflow: auto; max-height: 400px; border: 1px solid #ddd; border-radius: 6px; background: #fff; margin-bottom: 12px; }
+        .sheet-table { width: 100%; border-collapse: collapse; font-size: 13px; }
+        .sheet-table th, .sheet-table td { border: 1px solid #ddd; padding: 8px 10px; text-align: left; }
+        .sheet-table th { background: #667eea; color: #fff; position: sticky; top: 0; z-index: 1; }
+        .sheet-table tr:nth-child(even) { background: #f9f9f9; }
+        .sheet-table .col-cluster { font-weight: 600; text-align: center; }
+        .sheet-download-wrap { margin-top: 8px; }
+
+        .cluster-insights { margin-top: 10px; background: #fff; border: 1px solid #eee; border-radius: 8px; padding: 12px; display: none; }
+        .cluster-insights h3 { margin: 0 0 8px 0; font-size: 1.05em; color: #333; }
+        .cluster-insights .subtle { margin: 0 0 12px 0; color: #666; font-size: 13px; }
+        .cluster-charts-grid { display: block; }
+        .cluster-line-chart-wrap {
+            position: relative;
+            width: 100%;
+            height: 440px;
+            background: #fff;
+            border: 1px solid #ddd;
+            border-radius: 8px;
+            padding: 8px;
+            box-sizing: border-box;
+        }
+        /* Top 3 O/E features per cluster (table below chart) */
+        #clusterOETable tr.oe-top-rank-1 td:not(.col-cluster) { background-color: #fff0b3 !important; }
+        #clusterOETable tr.oe-top-rank-2 td:not(.col-cluster) { background-color: #fff5cc !important; }
+        #clusterOETable tr.oe-top-rank-3 td:not(.col-cluster) { background-color: #fffae6 !important; }
+        #clusterOETable .oe-rank-badge {
+            display: inline-block;
+            margin-left: 6px;
+            padding: 1px 6px;
+            border-radius: 4px;
+            font-size: 10px;
+            font-weight: 700;
+            vertical-align: middle;
+        }
+        #clusterOETable tr.oe-top-rank-1 .oe-rank-badge { background: #e6a800; color: #fff; }
+        #clusterOETable tr.oe-top-rank-2 .oe-rank-badge { background: #c9a227; color: #fff; }
+        #clusterOETable tr.oe-top-rank-3 .oe-rank-badge { background: #b8860b; color: #fff; }
+        .cluster-feature-composition-export {
+            display: flex;
+            gap: 8px;
+            flex-wrap: wrap;
+            align-items: center;
+            margin: 8px 0 4px 0;
+        }
+    </style>
+</head>
+<body>
+    <div class="container">
+        <div class="header">
+            <h1>KNN + Louvain Clustering</h1>
+            <p>Upload an Excel file with multihot matrix data and visualize clustering results</p>
+        </div>
+        
+        <div class="controls">
+            <div class="control-group">
+                <label for="fileInput">Upload Excel File (.xlsx)</label>
+                <div class="file-upload" id="fileUpload">
+                    <input type="file" id="fileInput" class="file-input" accept=".xlsx" />
+                    <p>Click to select or drag and drop your Excel file here</p>
+                    <p style="font-size: 14px; color: #666; margin-top: 10px;">
+                        File should contain a numeric matrix with values in [0, 1]<br>
+                        <strong>Format:</strong> Rows = IDs, Columns = properties<br>
+                        <em>Headers and ID columns will be automatically detected and removed</em>
+                    </p>
+                </div>
+                <div id="fileName" class="file-name" style="display: none;"></div>
+            </div>
+            
+            <div class="control-group">
+                <label for="kInput">K Value (Number of Nearest Neighbors)</label>
+                <div class="k-slider-container">
+                    <button id="kDec" class="toggle-btn" type="button">-</button>
+                    <input id="kInput" type="number" min="1" step="1" value="5" style="width: 90px; padding: 8px; text-align: center;" />
+                    <button id="kInc" class="toggle-btn" type="button">+</button>
+                </div>
+            </div>
+            
+            <button id="clusterBtn" class="btn" disabled>Run Clustering</button>
+            
+            <div id="status" class="status"></div>
+        </div>
+        
+        <div class="visualization">
+            <div class="info-panel">
+                <div class="modularity-score" id="modularityScore">
+                    Modularity: -- 
+                </div>
+                <div class="controls-panel">
+                    <button id="toggleEdges" class="toggle-btn active" type="button">Hide Edges</button>
+                    <button id="toggleLabels" class="toggle-btn active" type="button">Hide Labels</button>
+                    <button id="exportExcelBtn" class="toggle-btn export-btn" type="button" disabled title="Export clustering to Excel">Export clustering info</button>
+                    <button id="exportImageBtn" class="toggle-btn export-btn" type="button" disabled title="Export graph as image">Export Image</button>
+                </div>
+            </div>
+
+            <div id="legend" class="legend-panel" style="display: none;">
+                <div class="legend-title">Clusters</div>
+                <div id="legendSummary" class="legend-summary" style="display: none;"></div>
+                <div id="legendList" class="legend-list"></div>
+            </div>
+
+            <div id="clusterInsights" class="cluster-insights">
+                <h3>Feature composition — compare clusters</h3>
+                <p class="subtle">Line chart: x = each feature (column), y = % of cluster members with that feature; one line per cluster (graph colors). O/E tables use only <strong>representative</strong> features: count in cluster ≥ max(5, 5% of cluster size), then top 3 by O/E.</p>
+                <div id="clusterFeatureCompositionExportRow" class="cluster-feature-composition-export" style="display: none;">
+                    <button type="button" id="exportFeatureCompositionPngBtn" class="toggle-btn export-btn" disabled title="Download feature composition line chart as PNG">Export composition (PNG)</button>
+                    <button type="button" id="exportFeatureCompositionPng2xBtn" class="toggle-btn export-btn" disabled title="Download chart at 2× pixel size for slides/prints">Export composition (PNG 2×)</button>
+                </div>
+                <div id="clusterChartsGrid" class="cluster-charts-grid"></div>
+                <h4 style="margin: 14px 0 6px 0; font-size: 1em; color: #333;">Summary: top 3 O/E features by cluster</h4>
+                <p style="margin: 0 0 8px 0; color: #666; font-size: 12px;">Each cluster: top 3 features by O/E among representative counts only.</p>
+                <div id="clusterOESummaryWrap" class="sheet-table-wrap" style="display: none; max-height: none; margin-bottom: 14px;">
+                    <table id="clusterOESummaryTable" class="sheet-table"></table>
+                </div>
+                <h4 style="margin: 14px 0 6px 0; font-size: 1em; color: #333;">O/E analysis: top 3 features per cluster</h4>
+                <div id="clusterOETableWrap" class="sheet-table-wrap" style="display: none; max-height: 380px; margin-bottom: 0;">
+                    <table id="clusterOETable" class="sheet-table"></table>
+                </div>
+            </div>
+
+            <div id="nodeDetails" class="details-panel" style="display: none;">
+                <div class="details-title">Node Details</div>
+                <div class="details-content">
+                    <div id="nodeDetailsContent"></div>
+                    <hr style="margin:10px 0; border:none; border-top:1px solid #eee;" />
+                    <div id="clusterDetailsContent"></div>
+                </div>
+            </div>
+
+            <div class="graph-container" id="cy"></div>
+        </div>
+
+        <div id="sheetSection" class="sheet-section">
+            <h3>Add cluster to your sheet</h3>
+            <p style="margin: 0 0 10px 0; color: #555; font-size: 14px;">Upload an Excel file with the same IDs (e.g. first column) to add cluster numbers to each row. Matching is by ID.</p>
+            <div id="sheetUpload" class="sheet-upload">
+                <input type="file" id="sheetFileInput" accept=".xlsx" />
+                <span id="sheetUploadLabel">Click or drop Excel file (.xlsx) here</span>
+            </div>
+            <div id="sheetTableWrap" class="sheet-table-wrap" style="display: none;">
+                <table id="sheetTable" class="sheet-table"></table>
+            </div>
+            <div id="sheetDownloadWrap" class="sheet-download-wrap" style="display: none;">
+                <button id="sheetDownloadBtn" class="btn" type="button">Download Excel with Cluster column</button>
+            </div>
+
+            <div id="analysisControls" style="margin-top: 16px; border-top: 1px solid #e0e4f0; padding-top: 12px;">
+                <h3 style="margin: 0 0 8px 0; font-size: 1.05em;">Cluster-wise analysis</h3>
+                <p style="margin: 0 0 8px 0; color: #555; font-size: 13px;">Type a column header from the uploaded sheet (e.g. <code>dead</code>), choose a metric, and see the result per cluster.</p>
+                <div style="display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin-bottom: 8px;">
+                    <input id="analysisColumnInput" type="text" placeholder="Column header (e.g. dead)" style="flex: 1 1 200px; padding: 6px 8px; font-size: 13px;" />
+                    <select id="analysisOpSelect" style="padding: 6px 8px; font-size: 13px;">
+                        <option value="count">Count (sum)</option>
+                        <option value="average">Average</option>
+                    </select>
+                    <button id="analysisRunBtn" class="toggle-btn" type="button">Run analysis</button>
+                </div>
+                <div id="analysisChartWrap" style="display: none; margin-bottom: 12px; background: #fff; border: 1px solid #ddd; border-radius: 8px; padding: 12px; width: 100%; height: 320px; box-sizing: border-box;">
+                    <canvas id="analysisChart"></canvas>
+                </div>
+                <div id="analysisResultWrap" class="sheet-table-wrap" style="display: none;">
+                    <table id="analysisResultTable" class="sheet-table"></table>
+                </div>
+                <div id="analysisExportWrap" style="display: none; margin-top: 10px; gap: 8px; flex-wrap: wrap;">
+                    <button id="analysisExportExcelBtn" class="toggle-btn export-btn" type="button">Export Excel</button>
+                    <button id="analysisExportImageBtn" class="toggle-btn export-btn" type="button">Export Image</button>
+                </div>
+            </div>
+        </div>
+    </div>
+    
+    <div id="nodeInfo" class="node-info"></div>
+    
+    <script src="script.js"></script>
+</body>
+</html>
